@@ -204,6 +204,8 @@ LayoutEngine parseEngine(const std::string& value) {
         return LayoutEngine::Natural;
     if (value == "thumbnail" || value == "thumbnails")
         return LayoutEngine::Thumbnail;
+    if (value == "linear" || value == "rows" || value == "row")
+        return LayoutEngine::Linear;
 
     std::cerr << "Unknown engine: " << value << '\n';
     std::exit(EXIT_FAILURE);
@@ -214,6 +216,8 @@ std::string engineName(LayoutEngine engine) {
         return "natural";
     if (engine == LayoutEngine::Thumbnail)
         return "thumbnail";
+    if (engine == LayoutEngine::Linear)
+        return "linear";
     return "grid";
 }
 

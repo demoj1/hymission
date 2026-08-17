@@ -1747,6 +1747,108 @@ std::optional<std::vector<WindowSlot>> computeThumbnailLayout(const std::vector<
     return slots;
 }
 
+// Линейная раскладка: одна строка на воркспейс, внутри строки окна идут слева
+// направо в том же порядке, в каком лежат на экране. Все ячейки одинаковые —
+// размер считается по самому набитому воркспейсу, иначе окна в разных строках
+// вышли бы разной величины. Пропорции окон сохраняются: ячейки равны, а превью
+// внутри занимает столько, сколько позволяет его форма.
+std::optional<std::vector<WindowSlot>> computeLinearLayout(const std::vector<PreparedWindow>& prepared, const Rect& inner, const LayoutConfig& config) {
+    if (prepared.empty())
+        return std::vector<WindowSlot>{};
+
+    // rowGroup приходит из rowGroupForWindow() и уже равен индексу воркспейса
+    // в managedWorkspaces, так что сортировка групп = порядок воркспейсов.
+    std::vector<std::size_t> groups;
+    groups.reserve(prepared.size());
+    for (const auto& window : prepared)
+        groups.push_back(window.input.rowGroup);
+
+    std::sort(groups.begin(), groups.end());
+    groups.erase(std::unique(groups.begin(), groups.end()), groups.end());
+    if (groups.empty())
+        return std::nullopt;
+
+    std::vector<std::vector<const PreparedWindow*>> rows(groups.size());
+    for (const auto& window : prepared) {
+        const auto it = std::lower_bound(groups.begin(), groups.end(), window.input.rowGroup);
+        rows[static_cast<std::size_t>(std::distance(groups.begin(), it))].push_back(&window);
+    }
+
+    std::size_t maxColumns = 0;
+    for (auto& row : rows) {
+        // Порядок как на экране — по фактической координате окна, а не по
+        // истории фокуса. Совпадающие X разводим по индексу, чтобы раскладка
+        // не прыгала между кадрами.
+        std::stable_sort(row.begin(), row.end(), [](const PreparedWindow* a, const PreparedWindow* b) {
+            if (std::abs(a->input.natural.x - b->input.natural.x) > 0.5)
+                return a->input.natural.x < b->input.natural.x;
+            return a->input.index < b->input.index;
+        });
+        maxColumns = std::max(maxColumns, row.size());
+    }
+
+    if (maxColumns == 0)
+        return std::nullopt;
+
+    const double totalRowSpacing    = config.rowSpacing * static_cast<double>(rows.size() - 1);
+    const double totalColumnSpacing = config.columnSpacing * static_cast<double>(maxColumns - 1);
+    const double cellWidth          = (inner.width - totalColumnSpacing) / static_cast<double>(maxColumns);
+    const double cellHeight         = (inner.height - totalRowSpacing) / static_cast<double>(rows.size());
+
+    // Зазоры съели всё место (много окон при большом spacing) — отдаём раскладку
+    // обратно в grid, он умеет ужиматься.
+    if (cellWidth <= 1.0 || cellHeight <= 1.0)
+        return std::nullopt;
+
+    std::vector<WindowSlot> slots;
+    slots.reserve(prepared.size());
+
+    for (std::size_t rowIndex = 0; rowIndex < rows.size(); ++rowIndex) {
+        const double rowY = inner.y + static_cast<double>(rowIndex) * (cellHeight + config.rowSpacing);
+
+        for (std::size_t column = 0; column < rows[rowIndex].size(); ++column) {
+            const PreparedWindow& window = *rows[rowIndex][column];
+
+            // Сверху жмём max_preview_scale, как и остальные движки: без этого
+            // окно, которое меньше ячейки, раздувалось бы выше натурального
+            // размера и превращалось в мыло.
+            //
+            // Снизу НЕ подпираем min_slot_scale, хотя соблазн есть: у окна с
+            // экстремальными пропорциями (широкая полоска) fit бывает меньше
+            // этого минимума, и подъём масштаба выталкивает превью за пределы
+            // ячейки — оно наползает на соседей. Стресс-тест ловит это как
+            // overlapArea > 0. Влезть в свою ячейку важнее, чем не быть мелким.
+            const double fit           = std::min(cellWidth / window.layoutWidth, cellHeight / window.layoutHeight);
+            const double scale         = std::min(fit, normalizedMaxPreviewScale(config));
+            const double previewWidth  = window.layoutWidth * scale;
+            const double previewHeight = window.layoutHeight * scale;
+            const double cellX         = inner.x + static_cast<double>(column) * (cellWidth + config.columnSpacing);
+
+            Rect target{
+                std::floor(cellX + (cellWidth - previewWidth) / 2.0),
+                std::floor(rowY + (cellHeight - previewHeight) / 2.0),
+                previewWidth,
+                previewHeight,
+            };
+            clampRectToArea(target, inner);
+
+            slots.push_back({
+                .index = window.input.index,
+                .natural = window.input.natural,
+                .target = target,
+                .scale = scale,
+                .rowGroup = window.input.rowGroup,
+            });
+        }
+    }
+
+    std::sort(slots.begin(), slots.end(), [](const WindowSlot& a, const WindowSlot& b) {
+        return a.index < b.index;
+    });
+
+    return slots;
+}
+
 } // namespace
 
 std::vector<WindowSlot> MissionControlLayout::compute(const std::vector<WindowInput>& windows, const Rect& area, const LayoutConfig& config) const {
@@ -1772,6 +1874,12 @@ std::vector<WindowSlot> MissionControlLayout::compute(const std::vector<WindowIn
     if (config.engine == LayoutEngine::Thumbnail) {
         if (auto thumbnail = computeThumbnailLayout(prepared, inner, config))
             return *thumbnail;
+        return computeGridLayout(prepared, inner, config);
+    }
+
+    if (config.engine == LayoutEngine::Linear) {
+        if (auto linear = computeLinearLayout(prepared, inner, config))
+            return *linear;
         return computeGridLayout(prepared, inner, config);
     }
 

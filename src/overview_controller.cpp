@@ -538,6 +538,9 @@ LayoutEngine parseLayoutEngine(std::string value) {
     if (value == "thumbnail" || value == "thumbnails")
         return LayoutEngine::Thumbnail;
 
+    if (value == "linear" || value == "rows" || value == "row")
+        return LayoutEngine::Linear;
+
     return LayoutEngine::Grid;
 }
 
@@ -14518,7 +14521,10 @@ OverviewController::State OverviewController::buildState(const PHLMONITOR& monit
     std::unordered_map<MONITORID, std::size_t> directNiriOverviewWindowsByMonitor;
     LayoutConfig config = layoutConfigForState(state);
     state.engine = config.engine;
-    const bool useWorkspaceRows = workspaceRowsEnabled(m_handle) || config.engine == LayoutEngine::Thumbnail;
+    // Linear здесь обязателен: строки в нём — это и есть воркспейсы, а без
+    // useWorkspaceRows rowGroupForWindow() вернёт всем нули и раскладка
+    // схлопнется в одну строку.
+    const bool useWorkspaceRows = workspaceRowsEnabled(m_handle) || config.engine == LayoutEngine::Thumbnail || config.engine == LayoutEngine::Linear;
     config.preserveInputOrder = preserveExistingOrder || orderByRecentUse;
     config.forceRowGroups = useWorkspaceRows;
     config.rankScaleByInputOrder = orderByRecentUse;

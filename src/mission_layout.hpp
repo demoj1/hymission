@@ -41,6 +41,7 @@ enum class LayoutEngine {
     Grid,
     Natural,
     Thumbnail,
+    Linear,
 };
 
 struct LayoutConfig {
