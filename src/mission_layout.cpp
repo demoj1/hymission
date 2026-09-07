@@ -1806,6 +1806,14 @@ std::optional<std::vector<WindowSlot>> computeLinearLayout(const std::vector<Pre
     for (std::size_t rowIndex = 0; rowIndex < rows.size(); ++rowIndex) {
         const double rowY = inner.y + static_cast<double>(rowIndex) * (cellHeight + config.rowSpacing);
 
+        // Строку центрируем по горизонтали. Ячейки одинаковые для всей
+        // раскладки, поэтому недозаполненная строка иначе прижималась бы к
+        // левому краю и весь пустой остаток висел бы справа. С центровкой
+        // строки складываются в аккуратную пирамиду.
+        const double rowCells  = static_cast<double>(rows[rowIndex].size());
+        const double rowWidth  = rowCells * cellWidth + (rowCells - 1.0) * config.columnSpacing;
+        const double rowOffset = std::max(0.0, (inner.width - rowWidth) / 2.0);
+
         for (std::size_t column = 0; column < rows[rowIndex].size(); ++column) {
             const PreparedWindow& window = *rows[rowIndex][column];
 
@@ -1822,7 +1830,7 @@ std::optional<std::vector<WindowSlot>> computeLinearLayout(const std::vector<Pre
             const double scale         = std::min(fit, normalizedMaxPreviewScale(config));
             const double previewWidth  = window.layoutWidth * scale;
             const double previewHeight = window.layoutHeight * scale;
-            const double cellX         = inner.x + static_cast<double>(column) * (cellWidth + config.columnSpacing);
+            const double cellX         = inner.x + rowOffset + static_cast<double>(column) * (cellWidth + config.columnSpacing);
 
             Rect target{
                 std::floor(cellX + (cellWidth - previewWidth) / 2.0),
