@@ -213,8 +213,8 @@ class OverviewShadowPassElement final : public IPassElement {
 
 namespace {
 
-constexpr double OPEN_DURATION_MS = 180.0;
-constexpr double CLOSE_DURATION_MS = 140.0;
+constexpr double OPEN_DURATION_MS = 126.0;
+constexpr double CLOSE_DURATION_MS = 98.0;
 constexpr double RELAYOUT_DURATION_MS = 140.0;
 constexpr double WORKSPACE_TRANSITION_DURATION_MS = 180.0;
 constexpr double CLOSE_SETTLE_TIMEOUT_MS = 80.0;
