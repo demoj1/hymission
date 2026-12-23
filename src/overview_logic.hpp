@@ -11,12 +11,39 @@
 
 namespace hymission {
 
+// Pure policy shared by the native hook and offline regression tests.
+constexpr bool suppressScrollGestureHardFit(bool active, bool layoutRoute, bool sameAlgorithm, bool hardInput) {
+    return active && layoutRoute && sameAlgorithm && hardInput;
+}
+
+constexpr bool scrollGestureOwnsFollowFocusRestore(bool stageTarget, bool previouslyOverridden, bool overridden, bool deferredRestore) {
+    return !stageTarget && overridden && (!previouslyOverridden || deferredRestore);
+}
+
+[[nodiscard]] float animationMovePercent(std::string style);
+
 // The teardown handoff must not inherit native workspace-animation visibility.
 // Pinned windows and active workspaces on every monitor remain eligible.
 [[nodiscard]] inline bool shouldSuppressOverviewExitWindow(bool handingOff, bool rawCapture, bool pinned, bool hasWorkspace, bool activeWorkspace) {
     return handingOff && !rawCapture && !pinned && hasWorkspace && !activeWorkspace;
 }
 
+template <typename IsBlocked>
+[[nodiscard]] constexpr bool fullscreenAlphaCovered(bool pinned, IsBlocked isBlocked) {
+    return !pinned && isBlocked();
+}
+
+[[nodiscard]] constexpr bool shouldDropFullscreenAlphaBackupOnClose(bool wasCovered, bool hasMappedWorkspace, bool covered) {
+    return wasCovered && hasMappedWorkspace && !covered;
+}
+
+[[nodiscard]] constexpr std::optional<float> fullscreenAlphaRestoreGoal(bool wasCovered, bool hasMappedWorkspace, bool covered, float snapshotGoal) {
+    if (!hasMappedWorkspace)
+        return snapshotGoal;
+    if (wasCovered && covered)
+        return 0.0F;
+    return std::nullopt;
+}
 
 // An explicit click/Enter confirmation must not be replaced by a stale hover
 // target, including when the user selects the window focused before opening.
@@ -42,6 +69,10 @@ enum class Direction {
     Up,
     Down,
 };
+
+// Scale around the reserved bar, excluding transparent popup space. The strip
+// translation is applied separately so shrinkage cannot cancel its motion.
+[[nodiscard]] Rect scaleBarProxyRect(const Rect& proxy, const Rect& layer, std::optional<Direction> edge, double exclusive, double scale);
 
 enum class OverviewWorkspaceChangeAction {
     Ignore,
@@ -152,6 +183,28 @@ struct GroupProjectionInput {
 struct WindowExpansionTarget {
     std::size_t index = 0;
     double      scale = 1.0;
+};
+
+// Per physical gesture, not per workspace transition. A committed distance
+// must not be reused by the next input sample when workspace_swipe_forever is on.
+struct WorkspaceSwipeProgress {
+    double delta = 0.0;
+    double absoluteOffset = 0.0;
+    bool   createdWorkspace = false;
+
+    [[nodiscard]] double nextDelta(double input, bool absolute) const {
+        return absolute ? input - absoluteOffset : delta + input;
+    }
+
+    [[nodiscard]] bool allowsTarget(bool syntheticEmpty) const {
+        return !syntheticEmpty || !createdWorkspace;
+    }
+
+    void committed(bool syntheticEmpty) {
+        absoluteOffset += delta;
+        delta = 0.0;
+        createdWorkspace = createdWorkspace || syntheticEmpty;
+    }
 };
 
 [[nodiscard]] std::optional<std::size_t> hitTest(const std::vector<Rect>& rects, double x, double y);

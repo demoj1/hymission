@@ -2,6 +2,10 @@
 
 `hymission` is a Hyprland plugin that provides a Mission Control-style overview with live compositor-side previews, scope-aware collection, trackpad gestures, and a workspace strip for active-workspace overview mode.
 
+**Default layout change:** `layout_engine` now defaults to `"natural"`, using the former natural2 algorithm. To keep the previous grid layout, set `layout_engine = "grid"`. `"natural2"` remains a compatible alias.
+
+See the [changelog](https://gfhdhytghd.github.io/hymission/) for release history and unreleased changes.
+
 > [!IMPORTANT]
 > This README focuses on installation, public usage, and user-facing configuration. The behavioral contract lives in [`docs/spec.md`](docs/spec.md).
 
@@ -9,7 +13,7 @@
 > Hyprland plugins run inside the compositor process. Install plugins only from sources you trust.
 
 > [!WARNING]
-> This software is 99% vibe coded with OpenAI CodeX, but have been manual audited, warn in case you mind it.
+> This software is vibe coded: 2% human, 20% Claude, 78% OpenAI Codex. It has been manually audited; warning in case you mind it.
 
 **Inspired By Apple Mission Control**
 
@@ -23,17 +27,73 @@
 - Gesture-only `recommand` mode for two-sided `toggle` gestures
 - Workspace strip for the active-workspace scope, optionally shown in all scopes
 - Multi-monitor support
+- Optional workspace tiles: up to three independent workspace viewports per monitor
 - Pinned-window, special-workspace, and scrolling-layout aware behavior
 - Workspace-to-workspace overview transitions without showing the native workspace animation in the middle
 
 
 
-https://github.com/user-attachments/assets/d3e7625f-a831-474a-ac85-02dca635beda
+https://github.com/user-attachments/assets/7d711730-72f6-4165-94fa-af38bae37385
 
 
 
+
+## Hyprland compatibility
+
+`master` follows the latest official Hyprland release: **v0.57.2** =
+`hyprwm/Hyprland` [`11cbc6c5`](https://github.com/hyprwm/Hyprland/releases/tag/v0.57.2),
+with locked aquamarine `52ea11f`. `hyprland-master` tracks official `hyprwm/Hyprland`
+`main`. A `my-hyprland-master` branch exists only while the project's fork
+`gfhdhytghd/Hyprland` needs plugin source changes that the official tree does
+not; currently the same source builds for both.
+
+Same-named tags of different trees are different commits with a different ABI
+(the fork's v0.57.0 is `f6725e43`): always build against the headers of the
+compositor that will load the plugin. When they do not match the running
+compositor, the plugin refuses to load and shows a notification; rebuild it for
+that compositor (`hyprpm` builds from the running compositor's own headers).
+
+See the [compatibility record](docs/compatibility/hyprland-master.md) for the
+tested revisions, the hook ABI checks and runtime evidence limits.
+
+The flake builds against v0.57.2 reproducibly:
+
+```sh
+nix build -L .#hymission
+```
+
+On `hyprland-master`, `nix flake update hyprland` moves the lock to the latest
+official `main`; commit the updated `flake.lock` with any required API fixes
+after the build and offline tests pass. The compatibility workflow checks
+official `main` daily and on `hyprland-master` pushes/PRs, and records resolved
+input revisions. GitHub schedules only activate when the workflow also exists on
+the repository's default branch. A successful build does not establish live
+compositor behavior; runtime acceptance is separate and plugin reloads must be
+performed from a safe context.
 
 ## Installation
+
+### Install on Omarchy
+
+Hymission ships as an [Omarchy](https://omarchy.org/) shell plugin. Add and enable it with:
+
+```sh
+omarchy plugin add https://github.com/gfhdhytghd/hymission.git --enable
+```
+
+On first enable a terminal opens, installs any missing build dependencies with `pacman` (it asks for your password), and compiles the plugin against the Hyprland you are running. The build lives in `~/.cache/io.github.gfhdhytghd.hymission/`; nothing is installed system-wide and your Hyprland config files are not edited. When the build finishes the plugin loads and these bindings are registered at runtime:
+
+| Input | Action | Replaces Omarchy default |
+| --- | --- | --- |
+| `Super + Tab` | Mission Control | Next workspace |
+| `Super + Shift + Tab` | Mission Control across all workspaces | Previous workspace |
+| Three-finger vertical swipe | Open or close Mission Control | — |
+
+A key you bound yourself is never taken over; it is skipped and logged instead. To choose your own bindings and settings, copy [`omarchy/defaults.lua`](omarchy/defaults.lua) to `~/.config/hymission/omarchy.lua` and edit it. When that file exists it replaces the defaults above, and it is applied after every config reload. Configure `plugin.hymission` there rather than in `hyprland.lua`: the plugin is not loaded yet when your main config first runs.
+
+After a Hyprland update, a notification offers to rebuild. `omarchy plugin update` pulls new versions and asks for a rebuild only when the native code changed. If you previously installed Hymission with `hyprpm`, run `hyprpm disable hymission` first so only one copy is loaded.
+
+`omarchy plugin disable io.github.gfhdhytghd.hymission` unloads the plugin and restores Omarchy's bindings. `omarchy plugin remove io.github.gfhdhytghd.hymission` does the same and deletes the checkout; remove `~/.cache/io.github.gfhdhytghd.hymission` as well to reclaim the build space.
 
 ### Install with `hyprpm`
 
@@ -64,7 +124,7 @@ For local development, `hymission` uses CMake and outputs `build-cmake/libhymiss
 
 Requirements:
 
-- Hyprland development headers for the exact Hyprland build you are running
+- Hyprland development headers for the exact Hyprland build you are running (the plugin refuses to load otherwise)
 - `cmake`
 - `pkg-config`
 - a C++23-capable compiler
@@ -261,7 +321,9 @@ Gesture notes:
 - `recommand` is gesture-only and is only valid with `hymission:toggle`
 - scrolling layout movement supports both `hymission:scroll,layout` and Hyprland's official `scrollMove` / Lua `scroll_move`
 - workspace swipes should use `hl.plugin.hymission.gesture({ ..., action = "workspace" })`; Hymission already intercepts that path while overview is visible
+- with `gestures:workspace_swipe_forever` enabled, each overview workspace transition consumes its swipe distance; one physical gesture can create at most one new empty workspace, even past the final workspace. Existing workspaces remain navigable; `gestures:workspace_swipe_create_new = 0` disables creation and retains native target/wrap selection
 - in `recommand` mode, one side opens `forceall` and the other side opens `onlycurrentworkspace`
+- in `onlycurrentworkspace` overview, an empty workspace cannot be extended into another new workspace, even with a fresh gesture. Open or move a non-pinned window into it before creating the next one. Existing workspaces remain reachable; empty workspaces on the opposite side or another monitor do not block creation.
 - switching from one visible `recommand` side to the other only works in the side-changing direction; it must pass through hidden state and then cross a small transfer gap before the opposite side starts opening
 - swiping the other visible `recommand` direction only exits overview back to hidden and does not continue into the opposite side
 - a gesture that started from hidden can still be pulled back to cancel, but it cannot become a new visible-start close/transfer gesture until you lift and swipe again
@@ -271,6 +333,28 @@ Gesture notes:
 
 All user-facing settings live under `plugin.hymission` in `hl.config`.
 
+Overview reserves a 64 logical pixel search header after layer-shell exclusive
+zones and the workspace strip. The search box is centered in that header on the
+owning output, including when the strip is anchored at the top. The header stays
+reserved while search is hidden, so starting a search does not move previews.
+`outer_padding_top` adds space below the header; its default remains `32`.
+If you previously used `92` solely to avoid the search box, change it to `32`:
+keeping `92` is supported and adds another 60 pixels of breathing room.
+`hide_bar_when_strip` hides exclusive bars visually but keeps their reservation,
+so hiding a bar does not move the strip or search box into its reserved area.
+
+With workspace tiles enabled, strip columns keep their existing per-tile layout.
+All overview uses one combined content area; workspace overview keeps previews
+inside each tile and reserves the search header in every tile. Both scopes use
+one search box over the combined content area, because search already filters
+all collected workspaces, including all visible tiles in workspace overview.
+Changing tile focus does not change the search scope.
+
+The default backdrop adds one translucent black quad per overview output, without
+blur or extra snapshot allocation. Transparent color with `backdrop_blur = 0`
+skips that pass; tint opacity follows the overview opening/closing progress.
+Stage alone is not dimmed, and strip/Stage snapshot rendering excludes the tint.
+
 Example:
 
 ```lua
@@ -278,7 +362,7 @@ hl.config({
     plugin = {
         hymission = {
             -- Layout: common geometry and sizing
-            outer_padding_top = 92,
+            outer_padding_top = 32, -- Additional gap below the automatic search header
             outer_padding_right = 32,
             outer_padding_bottom = 32,
             outer_padding_left = 32,
@@ -293,13 +377,12 @@ hl.config({
             one_workspace_per_row = 0,
 
             -- Layout: engine selection and per-engine settings
-            layout_engine = "grid",
+            layout_engine = "natural",
             layout_engine_forceall = "",
             layout_engine_all = "",
             layout_engine_onlycurrentworkspace = "",
             layout_scale_weight = 1.0,
             layout_space_weight = 0.10,
-            natural_scale_flex = 0.22,
 
             -- Behavior: workspace scope and transitions
             multi_workspace_sort_recent_first = 1,
@@ -332,7 +415,7 @@ hl.config({
             niri_mode = 0,
             niri_scroll_pixels_per_delta = 1.0,
             niri_workspace_scale = 1.0,
-            niri_scrolling_preview_gap = 0,
+            niri_scrolling_preview_gap = 24,
 
             -- Workspace strip and bar
             workspace_strip_anchor = "left",
@@ -363,11 +446,11 @@ hl.config({
 
             -- Appearance and color customization
             backdrop_blur = 0,
-            backdrop_color = "rgba(00000000)",
+            backdrop_color = "rgba(00000026)",
             focus_hover_color = "rgba(f2f7ff8c)",
             focus_selected_color = "rgba(3dc7fff2)",
             focus_hover_thickness = 2,
-            focus_selected_thickness = 4,
+            focus_selected_thickness = 3,
             workspace_strip_inactive_tint_color = "rgba(00000000)",
 
             -- Debug
@@ -385,7 +468,7 @@ hl.config({
 | Option | Type | Default | Description |
 | --- | --- | --- | --- |
 | `outer_padding` | int | `32` | Legacy fallback for all four edge paddings. |
-| `outer_padding_top` | int | `32` | Top padding for the overview content area. |
+| `outer_padding_top` | int | `32` | Additional top padding below the reserved search header. |
 | `outer_padding_right` | int | `32` | Right padding for the overview content area. |
 | `outer_padding_bottom` | int | `32` | Bottom padding for the overview content area. |
 | `outer_padding_left` | int | `32` | Left padding for the overview content area. |
@@ -405,15 +488,14 @@ An empty scope override inherits `layout_engine`.
 
 | Option | Type | Default | Description |
 | --- | --- | --- | --- |
-| `layout_engine` | string | `grid` | Default geometry solver. `grid` uses row search. `natural`, `apple`, `expose`, and `mission-control` are aliases for the Apple-like natural solver. |
+| `layout_engine` | string | `natural` | Geometry solver. `natural` uses the former natural2 algorithm; `natural2`, `apple`, `apple-like`, `expose`, and `mission-control` are aliases. `grid` keeps row search; `thumbnail` / `thumbnails` preserves workspace miniature geometry. |
 | `layout_engine_forceall` | string | empty | Engine override for the explicit `forceall` dispatcher scope. Falls back to `layout_engine_all`, then `layout_engine`. |
 | `layout_engine_all` | string | empty | Engine override for the default all-workspace / multi-workspace scope. |
 | `layout_engine_onlycurrentworkspace` | string | empty | Engine override for `onlycurrentworkspace` and default active-workspace scope. |
 
 #### Grid / row-search engine
 
-The natural engine can also use the row-search path as an emergency fallback, so
-these weights still affect that fallback.
+These scoring weights affect `grid` (and a thumbnail grid fallback) only. The natural engine does not use them.
 
 | Option | Type | Default | Description |
 | --- | --- | --- | --- |
@@ -422,12 +504,19 @@ these weights still affect that fallback.
 
 #### Natural engine
 
-The natural engine tries to preserve original window positions while removing
-overlap. It attempts every window count before falling back to row search.
+The default natural engine preserves source positions with uniform scaling when they fit without overlap. Otherwise it packs workspace bands and scrolling columns into centered rows, preserving aspect ratios and spatial order. Stable window identities retain allocations during one overview session, including filtering and local insertions; separate monitor/tile/workspace regions own separate history.
+
+Padding is applied once to the supplied region. `row_spacing` and `column_spacing` set minimum gaps; `min_window_length` reserves space for small windows and `small_window_boost` weights their allocation. Preview scale caps remain in effect. `min_slot_scale` and `min_preview_short_edge` are readability goals: infeasible layouts reduce spacing and then size rather than dropping windows or distorting aspect ratios. `one_workspace_per_row` forces separate workspace bands.
+
+While overview is open, an unchanged window set keeps its base slots and source geometry frozen, including native resizes caused by focus. Selected/hovered enlargement is a separate, order-preserving ripple; it reduces growth when necessary to avoid crossing another preview. Opening/closing/filtering windows, changing regions or changing layout constraints can update the layout.
+
+Recent-use sorting does not impose a size gradient or override natural spatial ordering. The legacy natural solver, its iterative repulsion, corner filling and per-window free-scale optimization have been removed.
 
 | Option | Type | Default | Description |
 | --- | --- | --- | --- |
-| `natural_scale_flex` | float | `0.22` | Natural-engine-only free scale range. Values are clamped to `0.0` - `0.25`; recent-first multi-workspace ordering keeps earlier windows visibly larger, while natural layouts may use larger per-window scale differences to fill sparse space. |
+| `natural_scale_flex` | float | `0.22` | Deprecated, ignored. Still accepted so existing configurations do not produce errors. |
+
+Non-finite numeric settings use their defaults. Layout padding, spacing and minimum lengths are limited to 0–4096 logical pixels; preview scales to 0–4, small-window boost to 0.1–4, and layout weights to 0–100. The minimum slot scale cannot exceed the maximum preview scale. Workspace strip refresh intervals are limited to 0–60000 ms (0 keeps frame-driven refresh). Gesture finger counts must be decimal integers from 2 to 9; scales must be finite and are limited to 0.1–10.
 
 ### Behavior
 
@@ -435,7 +524,7 @@ overlap. It attempts every window count before falling back to row search.
 
 | Option | Type | Default | Description |
 | --- | --- | --- | --- |
-| `multi_workspace_sort_recent_first` | bool | `1` | Multi-workspace overview only. When enabled, `forceall` and any default overview scope that spans multiple workspaces place more recently used windows earlier in the grid, filling left-to-right then top-to-bottom. |
+| `multi_workspace_sort_recent_first` | bool | `1` | Multi-workspace overview only. When enabled, `forceall` and any default overview scope that spans multiple workspaces place more recently used windows earlier in the grid, filling left-to-right then top-to-bottom. Toggle switch sessions always use this order. |
 | `only_active_workspace` | bool | `0` | Restrict the default scope to the active regular workspace per participating monitor. |
 | `only_active_monitor` | bool | `0` | Restrict the default scope to the monitor under the cursor. |
 | `show_special` | bool | `0` | Include currently visible special workspaces in the default scope. |
@@ -453,9 +542,41 @@ overview-to-overview transition path.
 | --- | --- | --- | --- |
 | `selected_expand_scale` | float | `1.18` | Selected-preview scale multiplier. Values are clamped to `1.0` - `2.0`; `1.0` disables selected expansion, and layout bounds may cap the visible result. |
 | `hover_expand_scale` | float | `1.18` | Independently hovered-preview scale multiplier when `overview_focus_follows_mouse = 0`. Values are clamped to `1.0` - `2.0`; `1.0` disables hover expansion. It is ignored when focus follows the mouse. |
-| `overview_focus_follows_mouse` | bool | `1` | Keep the overview selection aligned with hover and sync real focus when allowed. When enabled, hover uses `selected_expand_scale` through the updated selection and `hover_expand_scale` is ignored. When disabled, different selected and hovered previews may be enlarged at the same time. |
+| `overview_focus_follows_mouse` | bool | `1` | Keep the overview selection aligned with hover and sync real focus when allowed. When enabled, hover uses `selected_expand_scale` through the updated selection and `hover_expand_scale` is ignored. When disabled, different selected and hovered previews may be enlarged at the same time; if both refer to the same preview, the larger scale wins (scales do not multiply). |
 | `expand_selected_window` | bool | `0` | Deprecated compatibility key. It is accepted to avoid a config error but ignored, and an on-screen migration notice asks the user to switch to `selected_expand_scale` / `hover_expand_scale`. |
 | `show_focus_indicator` | bool | `0` | Render selected and hovered preview focus chrome. |
+
+To enlarge only the hovered preview, without giving the previously focused
+window a persistent size bonus, set these values inside your existing
+`plugin.hymission` table passed to `hl.config`:
+
+```lua
+selected_expand_scale = 1.0,
+hover_expand_scale = 1.25,
+overview_focus_follows_mouse = 0,
+```
+
+This keeps selection independent of hover: the selected window also enlarges
+while hovered and returns to its base scale when the pointer leaves. Keyboard
+selection remains available, but hover no longer changes selection or real
+focus. A window already under the pointer when overview opens can still enlarge
+because it is hovered.
+
+| `overview_focus_follows_mouse` | `selected_expand_scale` | `hover_expand_scale` | Result |
+| --- | --- | --- | --- |
+| `0` | `1.0` | `1.25` | Hover expansion only, including over the selected window. |
+| `0` | `1.25` | `1.0` | Selected expansion only. |
+| `0` | `1.0` | `1.0` | Neither selected nor hovered expansion. |
+| `0` | `1.25` | `1.5` | Independent expansion; the same preview uses `1.5`. |
+| `1` | `1.0` | `1.25` | No expansion; the hover scale is ignored in this mode. |
+| `1` | `1.25` | `1.0` | Selection follows hover and uses `1.25`. |
+
+Remove the deprecated `expand_selected_window` key when migrating: setting it
+to either `0` or `1` does not override either scale. These effects apply to grid
+and natural layouts, not the thumbnail layout. The requested multiplier is
+limited by available space, spacing and collision constraints; `2.0` can therefore
+look the same as a smaller value in a crowded layout. A single-window overview
+does not expand its preview.
 
 While overview is visible, vertical mouse-wheel input cycles the selected
 window in overview order: scrolling down selects the next window and scrolling
@@ -498,7 +619,7 @@ selection committed when the modifier is released.
 | `niri_mode` | bool | `0` | Enable niri-like overflow behavior for the edge workspace strip. This is opt-in and does not turn the strip into the main overview content. |
 | `niri_scroll_pixels_per_delta` | float | `1.0` | Multiplier for `hymission:scroll,layout` movement outside overview. A value of `1.0` maps roughly one `gestures:workspace_swipe_distance` of finger travel to one viewport of scrolling-layout movement. Native `scrollMove` ignores this option. |
 | `niri_workspace_scale` | float | `1.0` | Niri mode strip thumbnail scale inside the configured strip thickness. Values are clamped to `0.05` - `1.0`; `1.0` uses the full strip cross-axis size. |
-| `niri_scrolling_preview_gap` | int | `0` | Extra gap in pixels between niri direct scrolling-layout preview cells along the scrolling axis. In horizontal scrolling layouts this is the horizontal preview gap. |
+| `niri_scrolling_preview_gap` | int | `24` | Extra gap in pixels between niri direct scrolling-layout preview cells along the scrolling axis. In horizontal scrolling layouts this is the horizontal preview gap. |
 
 With `niri_mode = 1`, the strip stays in the configured edge band and the main
 overview remains the scaled window overview. The strip uses monitor-aspect
@@ -575,10 +696,67 @@ Search filters the current overview scope by Unicode-normalized, case-insensitiv
 | Option | Type | Default | Description |
 | --- | --- | --- | --- |
 | `backdrop_blur` | bool | `0` | Blur the full-monitor overview backdrop. |
-| `focus_hover_thickness` | float | `2` | Hover focus outline thickness. |
-| `focus_selected_thickness` | float | `4` | Selected focus outline thickness. |
+| `focus_hover_thickness` | float | `2` | Hover focus outline thickness in logical pixels, rounded to a whole number; `0` draws no outline. |
+| `focus_selected_thickness` | float | `3` | Selected focus outline thickness in logical pixels, rounded to a whole number; `0` draws no outline. |
 
 ### Workspace strip and bar
+
+#### Workspace tiles
+
+Tiles are disabled by default. Enable the feature in your existing plugin block:
+
+```lua
+hl.config({ plugin = { hymission = {
+    tiles_enabled = 1,
+    tile_min_width = 240,       -- logical pixels
+    tile_divider_hit_width = 8, -- total divider hit width
+} } })
+
+hl.plugin.hymission.tile_add() -- split the focused tile, create a workspace
+hl.plugin.hymission.tile_focus("left")
+hl.plugin.hymission.tile_move_window("right")
+hl.plugin.hymission.tile_resize({ delta = "+80px" })
+hl.plugin.hymission.tile_remove()
+```
+
+Each physical monitor supports at most three tiles. Each tile keeps its own
+active workspace and history. Requesting a workspace already visible in another
+tile focuses that tile; an explicit on-current-monitor request swaps the active
+workspaces. Native directional focus crosses tile boundaries. New windows enter
+the focused tile unless an explicit native placement rule chooses otherwise.
+Fullscreen and maximize stay inside the owning tile. Special workspaces and
+pinned windows retain monitor-wide behavior.
+
+`tile_add({ workspace = "name:dev", width = "40%" })` can use a hidden workspace
+already on that monitor. The new width comes from the focused tile. Resize accepts
+either `width` or `delta`, with an optional `neighbor = "left"` or `"right"`;
+percentages refer to the physical monitor's logical width. Tile boundaries have
+no persistent divider line. Drag a boundary to
+resize its adjacent pair; Esc restores the starting widths. Removing a tile
+hides its workspace without merging or closing its windows. Disabling tiles
+keeps the focused workspace and restores the full output area.
+
+Overview windows and workspace strips are grouped by tile. Vertical strips use
+two columns per group; horizontal strips use two rows. Clicking a workspace
+targets its group. Stage places a sidebar inside each tile, beside its desktop.
+Drag a preview to another column or desktop to move its window; drag an empty
+part of a stage card to move the whole stage. With one tile, dropping on a desktop
+half splits it. With two tiles, a source-tile half or another tile's outer 20%
+can create the third. At three tiles, desktop drops move windows. The translucent
+preview and divider show the result; Esc or returning to the source cancels it.
+
+`hl.plugin.hymission.tiles_state()` and `hyprctl -j hymission-tiles-state` expose
+both per-monitor `tiles` and a flat `tiles` array for bars. Each entry includes
+`id`, `name`, physical `monitor`, logical geometry, `scale`, `transform`,
+`activeWorkspace` and global `focused`. Use `(monitor, id)` as the tile identity;
+use `activeWorkspace.selector` for a native workspace request. The
+`hymission-tiles` socket2 event signals changes. `initError`, `edge_effect` and
+`edge_error` report initialization or hard-clip fallback status.
+
+Legacy config mode provides `hymission:tile_add`, `tile_resize`, `tile_remove`,
+`tile_focus` and `tile_move_window`; arguments use `key=value` fields or
+`left`/`right`. See the [design](docs/workspace-tiles-design.md) and
+[validation record](docs/workspace-tiles-validation.md) for details.
 
 #### Persistent desktop sidebar (stage mode)
 
@@ -587,9 +765,13 @@ the native layout resizes the actual desktop to the remaining area. Applications
 keep their normal rendering scale and input coordinates. The sidebar lists only
 that monitor's **inactive workspaces**. Each card preserves the windows' original
 positions, relative sizes and overlap using one workspace-wide scale.
+When tiles are enabled, each tile gets its own sidebar and the active workspace
+also has a card so it can be dragged into Split View.
 Previews draw live window surfaces and receive native frame callbacks, with a
 16 ms repaint schedule. Window switches use Stage's animation for clicks, keys
 and swipes; incoming and outgoing window edges remain within the owning output.
+Overview transitions progressively reveal or restore the visible Stage crop and
+edge gradient, including partial cards and exits to a different workspace.
 There are no number/name labels or card/sidebar background fills: the real wallpaper
 shows through the gaps. Card aspect ratios match the reduced desktop
 after the monitor's existing reserved areas have been subtracted.
@@ -605,38 +787,72 @@ hl.config({
             stage_card_max_width = 0, -- automatic: output width / 5
             stage_window_rounding = -1.0, -- half of decoration:rounding
             stage_window_decorations = 0,
-            stage_show_empty = 1,
+            stage_scrolling_desktop_edge_width = 32,
+            stage_scrolling_preview_edge_width = 16, -- 0 keeps hard clipping
+            stage_show_empty = 0,
             stage_show_active = 0,
             stage_empty_slots = 0,
             stage_backdrop = 0,
-            stage_active_glow = 1,
+            stage_active_glow = 0,
             stage_even_spacing = 0,
             stage_drop_follow = 0,
+            stage_drag_reorder = 1,
+            stage_click_hover_recenter_guard = 1,
             stage_maximize_cover_strip = 0,
         },
     },
 })
 ```
 
+Stage can also be toggled at runtime, including when `stage_enabled = 0`:
+
+```lua
+hl.bind("SUPER + comma", function() hl.plugin.hymission.stage_toggle() end)
+hl.plugin.hymission.gesture({
+    fingers = 4, direction = "horizontal", mods = "SUPER", action = "stage_toggle",
+})
+```
+
+Swipe right to reveal Stage and continuously reserve space on the desktop; swipe
+left to hide it. In horizontal scrolling layouts with several columns, Stage pushes the
+whole tape away from the sidebar. Columns keep their pixel widths, capped at
+the remaining desktop width for maximized or wider columns; the hidden part
+can be scrolled into view. A workspace with a single column (stacked windows in one column
+count as one), covered by a fullscreen window, or scrolling vertically, instead
+reduces its sizing viewport to the remaining desktop width, so its windows are
+resized to make room. Closing restores the original viewport and positions. With
+multiple tiles, each receives its share of the remaining desktop width, retaining
+full height.
+Reversing the swipe reverses progress. Release past halfway to
+commit; cancellation restores the previous state. Keyboard toggles and release
+settling use `stage_transition_ms`. The runtime choice lasts until plugin reload.
+Stage toggles are ignored during overview or a Stage workspace swipe. The legacy
+dispatcher is `hymission:stage_toggle`; Lua also supports `dispatch("stage_toggle")`.
+`hyprctl hymission-stage-state` exposes `visible` and `visibility_progress`.
+
 | Option | Default | Behavior |
 | --- | --- | --- |
-| `stage_enabled` | `0` | Enable the persistent sidebar independently on each monitor. |
+| `stage_enabled` | `0` | Default Stage visibility when the plugin starts: `0` hidden, `1` visible. Keyboard/gesture changes override it until plugin reload; config reload alone keeps the current runtime state. |
 | `stage_card_min_width` | `120` | Minimum card width in logical pixels. Below this limit, excess cards scroll vertically. |
 | `stage_card_max_width` | `0` | `0` automatically caps card width at one fifth of each output's logical width. Positive values override the cap in logical pixels. |
 | `stage_window_rounding` | `-1.0` | Window miniature corner radius in logical pixels at its displayed size. Negative values use half of `decoration:rounding`; `0` makes square corners. |
 | `stage_window_decorations` | `0` | Hide compositor window decorations in miniatures; `1` includes them. Client-drawn titlebars remain part of application content. |
+| `stage_scrolling_desktop_edge_width` | `32` | Native `scrolling` tiled windows progressively blur and fade inside the desktop edge facing the sidebar; follows Smartisan side changes. Width in displayed logical pixels. `0` (or negative) keeps a hard clip with no blur/fade. |
+| `stage_scrolling_preview_edge_width` | `16` | Blur/fade width at each side of a scrolling workspace miniature, in displayed logical pixels. Large widths are reduced to avoid overlap. `0` (or negative) keeps hard clipping. |
 | `stage_padding` | `-1` | Follow `general:gaps_out` on the outer left/top/bottom edges; the desktop-facing edge accounts for native gaps. Nonnegative values override all sidebar edges in logical pixels. |
 | `stage_card_gap` | `-1` | Follow the sum of top/bottom `general:gaps_in`; nonnegative values override the vertical card gap. |
 | `stage_desktop_gap` | `-1` | No additional gap beyond native spacing; nonnegative values add explicit spacing before the desktop. |
 | `stage_transition_ms` | `300` | Workspace window flights; `0` disables. Shared timeline, symmetric ease-in-out translation and ease-out scale. Incoming desktop stays above departing windows. Respects `animations:enabled`. |
 | `stage_smartisan_mode` | `0` | Swap sidebar and desktop sides on every ordinary workspace switch. The sidebar exits its current edge and enters from the opposite edge; the selected workspace expands while the old desktop shrinks into its matching card. Each monitor alternates independently. |
-| `stage_show_empty` | `1` | Keep inactive empty workspaces as transparent empty slots; `0` hides them. Slots remain clickable and accept drops without a hover outline. No synthetic workspaces or plus card. |
-| `stage_show_active` | `0` | Keep the active workspace in the sidebar instead of swapping it out for the previously active one; every workspace stays listed, including empty ones. The active card keeps live previews and is outlined with a soft glow in the `focus_selected_color` unless `stage_active_glow` is `0`. Clicking the active card is a no-op. |
+| `stage_show_empty` | `0` | Hide inactive empty workspaces; `1` keeps them as transparent empty slots and keeps the numbering contiguous: a missing numbered workspace below the highest one on the monitor is listed as a synthetic slot that creates it on click or drop. Slots remain clickable and accept drops without a hover outline. No plus card. |
+| `stage_show_active` | `0` | Keep the active workspace in the sidebar instead of swapping it out for the previously active one; every workspace stays listed, including empty ones. The active card keeps live previews and is outlined with a soft glow in the `focus_selected_color` when `stage_active_glow` is `1`. Clicking the active card is a no-op. |
 | `stage_empty_slots` | `0` | Always list numbered workspace slots `1..N` on each monitor, synthesizing empty cards for workspaces that do not exist yet (Hyprland destroys empty workspaces on switch). Slots are clickable and accept window drops; using one creates the workspace. Ids owned by other monitors are skipped. `0` keeps the existing behavior of listing only real workspaces. |
 | `stage_backdrop` | `0` | When enabled (`1`), draw every card over the desktop region of the monitor's background and bottom layer surfaces (wallpaper and background-layer dashboards), so previews match what the desktop shows; `0` (default) keeps cards transparent. Refreshes every two seconds while visible. |
-| `stage_active_glow` | `1` | Outline the active workspace card with a soft glow in the `focus_selected_color`; `0` disables the outline. Only meaningful with `stage_show_active = 1`. |
+| `stage_active_glow` | `0` | Outline the active workspace card with a soft glow in the `focus_selected_color`; `0` disables the outline. Only meaningful with `stage_show_active = 1`. |
 | `stage_even_spacing` | `0` | Stretch the vertical card gaps so the stack spans the full sidebar height evenly instead of clustering at the top; `0` clusters cards at the top. Only meaningful with `stage_empty_slots > 0`. |
+| `stage_click_hover_recenter_guard` | `1` | After clicking a Stage card to switch workspaces, suppress hover-induced scrolling-layout recentering while moving right. The first leftward motion ends the guard. Hover focus and explicit click/keyboard focus remain available. `0` disables the guard. |
 | `stage_drop_follow` | `0` | After dropping a window, stay on the current workspace; `1` follows the moved window. |
+| `stage_drag_reorder` | `1` | Dragging a workspace card to another slot in its own sidebar column changes the real workspace numbers: numbers stay with the slots, the dragged workspace takes the number of the slot it is dropped on and the workspaces in between shift by one. Workspaces keep their windows and layout state; only their ids change, so `Super+N` and relative workspace navigation follow the new order. Only this monitor's (and tile column's) numbered cards take part; named workspaces never move, and dragging outside the sidebar cancels. `0` keeps the cards fixed in numeric order. |
 | `stage_maximize_cover_strip` | `0` | Maximization fills the right desktop; `1` lets maximization also cover the sidebar. True fullscreen always covers the output. |
 | `stage_refresh_ms` | `16` | Live preview repaint scheduling interval, clamped to `1`–`16` ms. Each repaint reads current window surfaces and sends native frame feedback; hidden sidebars stop repainting. Actual frame rate depends on output refresh, client updates and rendering load. |
 
@@ -710,7 +926,7 @@ Color values below use Hyprland `rgba(rrggbbaa)` syntax.
 
 | Option | Type | Default | Description |
 | --- | --- | --- | --- |
-| `backdrop_color` | color | `rgba(00000000)` | Optional full-monitor overview backdrop tint. Keep transparent for blur without dimming. |
+| `backdrop_color` | color | `rgba(00000026)` | Full-monitor overview backdrop tint; approximately 15% black by default. Use `rgba(00000000)` for no dimming. |
 | `focus_hover_color` | color | `rgba(f2f7ff8c)` | Hover focus outline color. |
 | `focus_selected_color` | color | `rgba(3dc7fff2)` | Selected focus outline color. |
 | `focus_title_color` | color | `rgba(ffffffff)` | Selected window title text color. |
@@ -764,8 +980,12 @@ This keeps normal workspace names untouched outside overview. While overview is 
 
 | Option | Type | Default | Description |
 | --- | --- | --- | --- |
-| `debug_logs` | bool | `0` | Enable overview debug logging. |
+| `debug_logs` | bool | `0` | Enable overview debug logging (includes window titles/classes and workspace names). |
 | `debug_surface_logs` | bool | `0` | Enable more verbose surface-level debug logging. |
+
+Locking the session cancels active search, discards pending search keys and stops helper focus retries. Hymission passes keyboard events through while locked; unlocking does not restart search or replay buffered keys.
+
+Debug output also goes to Hyprland’s logger. The separate log is `$XDG_RUNTIME_DIR/hymission-debug.log`, restricted to the current user (`0600`). File logging is skipped unless the runtime directory is private and user-owned; symbolic links, hard links and non-regular log files are rejected. There is no `/tmp` fallback. Older versions wrote `/tmp/hymission-debug.log`; existing copies may contain desktop information and should be removed by their owner.
 
 ## Development
 
@@ -857,6 +1077,9 @@ If you override default Hyprland bindings (e.g. rebinding `SUPER+TAB` to `hymiss
 - In other setups: prefer overriding bindings in your own Lua config files (loaded after defaults) rather than editing default files directly.
 
 ### Omarchy 4 integration example
+
+> [!TIP]
+> On Omarchy, [Install on Omarchy](#install-on-omarchy) sets all of this up for you and keeps Omarchy's own files untouched. The manual pattern below is for setups that load Hymission some other way.
 
 Omarchy 4 uses a pure Lua config (`configProvider: lua`). Here is a tested integration pattern:
 
@@ -964,3 +1187,43 @@ The plugin triggers `reloadConfig()` after loading, which re-runs your Lua confi
 **Check**: Run `hyprctl dispatch hymission:debug_current_layout` to see a notification with the layout count and preview rectangles.
 
 **Fix**: Verify `show_special` and `only_active_monitor` settings match your expected scope.
+
+### Idempotent Stage integration
+
+External edge triggers can use `hl.plugin.hymission.stage_open()` and
+`stage_close()` in Lua configs (legacy: `hymission:stage_open` / `stage_close`).
+Repeated requests preserve the requested state and do not restart its animation;
+closing an already hidden Stage succeeds. Overview/workspace gestures still
+reject state changes. These actions affect Stage globally, as `stage_toggle` does.
+
+`hl.plugin.hymission.stage_region(monitor_name)` returns the current target
+reserved strip as `{x, y, width, height, monitor, visible=true}` in global logical coordinates, including
+its desktop gap and the output's full vertical extent. It updates with actual
+Stage geometry and includes the boundary-to-strip gap from output reservations.
+It returns nil when hidden, unavailable, covered or suspended. Target geometry
+is available during the opening animation. The read-only command
+`hyprctl hymission-stage-region MONITOR` returns the same rectangle as JSON or
+`null`. `hymission-stage-state` exposes the explicit visible state and screens.
+These are read-only queries, with no compositor reload or geometry mutation.
+
+## AI-powered maintenance
+
+This repository uses AI-powered automated maintenance, shared with the maintainer's other
+Hyprland plugins and the [Hyprland fork](https://github.com/gfhdhytghd/Hyprland). An agent
+checks new issues, pull requests and comments every two hours (replies and reviews within
+about ten minutes), so your [issues](https://github.com/gfhdhytghd/hymission/issues) and
+[pull requests](https://github.com/gfhdhytghd/hymission/pulls) will usually be handled or
+receive a response within three hours. Human maintainers periodically review the project and
+its changes to ensure code quality.
+
+The agent may reply, review, request changes, fix reproducible bugs, merge contributor pull
+requests, and push to the long-lived branches (`master`, `hyprland-master`, `omarchy-
+plugin`, `omarchy-marketplace`) and keep them in sync. Before anything is merged or pushed,
+the change is built and tested in a sandbox against the exact Hyprland revision each branch
+targets, loaded into a private headless compositor, and reviewed independently. Larger
+changes (hooks or ABI, config semantics, Hyprland pin bumps, packaging) are opened as a pull
+request for the maintainer instead. Releases, tags and marketplace submissions stay manual.
+
+If you want a human to look at something, say so in the issue or pull request; the agent
+then steps back and briefs the maintainer. The pipeline is documented in
+[hymission/maintenance](https://github.com/gfhdhytghd/hymission/tree/master/maintenance).

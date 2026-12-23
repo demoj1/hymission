@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <cstdlib>
 #include <cmath>
 #include <iostream>
@@ -5,6 +6,9 @@
 #include <vector>
 
 #include "overview_logic.hpp"
+#include "search_geometry.hpp"
+#include "numeric_config.hpp"
+#include <limits>
 
 namespace {
 
@@ -44,6 +48,125 @@ bool expectReservation(const WorkspaceStripReservation& actual, const WorkspaceS
 
 int main() {
     using namespace hymission;
+
+    const auto fullscreenCleared = fullscreenAlphaCovered(false, [] { return false; });
+    const auto pinnedDuringOverview = fullscreenAlphaCovered(true, [] { return true; });
+    const auto fullscreenIntact = fullscreenAlphaCovered(false, [] { return true; });
+    if (!expect(!fullscreenAlphaRestoreGoal(true, true, fullscreenCleared, 0.0F),
+                "clearing fullscreen before Abort keeps native alpha for uncovered windows") ||
+        !expect(!fullscreenAlphaRestoreGoal(true, true, pinnedDuringOverview, 0.0F),
+                "pinning a covered window during overview keeps its native alpha") ||
+        !expect(fullscreenAlphaRestoreGoal(true, true, fullscreenIntact, 1.0F) == 0.0F,
+                "still-covered windows restore the snapshot value and replace a stale fade-in goal") ||
+        !expect(fullscreenAlphaRestoreGoal(true, true, fullscreenIntact, 0.0F) == 0.0F,
+                "Abort with fullscreen intact restores still-covered windows") ||
+        !expect(!fullscreenAlphaRestoreGoal(false, true, true, 1.0F),
+                "newly covered windows do not replay a snapshot captured while uncovered") ||
+        !expect(fullscreenAlphaRestoreGoal(true, false, false, 0.75F) == 0.75F,
+                "unmapped windows and windows without a workspace restore the saved goal"))
+        return EXIT_FAILURE;
+
+    // Model close, teardown after unmap, then remap without a covering fullscreen.
+    std::optional<float> closingSnapshot = 0.0F;
+    if (shouldDropFullscreenAlphaBackupOnClose(true, true, fullscreenCleared))
+        closingSnapshot.reset();
+    const auto clearedThenRemappedAlpha = closingSnapshot ? fullscreenAlphaRestoreGoal(true, false, false, *closingSnapshot).value_or(1.0F) : 1.0F;
+    if (!expect(clearedThenRemappedAlpha == 1.0F, "an uncovered window keeps native alpha after unmap and remap") ||
+        !expect(!shouldDropFullscreenAlphaBackupOnClose(true, true, fullscreenIntact), "a still-covered closing window keeps its snapshot") ||
+        !expect(!shouldDropFullscreenAlphaBackupOnClose(true, false, false), "a missing workspace does not prove the window is uncovered") ||
+        !expect(!shouldDropFullscreenAlphaBackupOnClose(false, true, fullscreenCleared), "closing preserves snapshots originally taken while uncovered"))
+        return EXIT_FAILURE;
+
+    for (unsigned mask = 0; mask < 16; ++mask) {
+        if (!expect(suppressScrollGestureHardFit(mask & 1, mask & 2, mask & 4, mask & 8) == (mask == 15),
+                    "hard fit guard only suppresses active matching layout HARD input"))
+            return EXIT_FAILURE;
+    }
+    // First swipe takes ownership; each immediate restart inherits it until
+    // the final end schedules restoration on the next mouse move.
+    bool deferred = false;
+    bool overridden = false;
+    for (int restart = 0; restart < 3; ++restart) {
+        const bool previouslyOverridden = overridden;
+        overridden = true;
+        const bool owns = scrollGestureOwnsFollowFocusRestore(false, previouslyOverridden, overridden, deferred);
+        deferred = false;
+        if (!expect(owns, "restarted swipe retains deferred follow_focus restore ownership"))
+            return EXIT_FAILURE;
+        deferred = owns;
+    }
+    if (!expect(deferred && !scrollGestureOwnsFollowFocusRestore(false, true, true, false) &&
+                    !scrollGestureOwnsFollowFocusRestore(true, true, true, true) && !scrollGestureOwnsFollowFocusRestore(false, false, false, false),
+                "restore excludes overview-owned overrides, Stage and failed overrides"))
+        return EXIT_FAILURE;
+
+    // Quickshell reserves 58px but keeps an 820px layer for popups. The
+    // visible bar center must stay fixed under scaling, leaving the full
+    // +/-128px strip translation intact instead of cancelling it on a 6K screen.
+    for (const auto edge : {Direction::Up, Direction::Down, Direction::Left, Direction::Right}) {
+        const bool horizontal = edge == Direction::Up || edge == Direction::Down;
+        const Rect layer{3072, 390, horizontal ? 3072.0 : 820.0, horizontal ? 820.0 : 1728.0};
+        const Rect proxy{layer.x - 24, layer.y - 24, layer.width + 48, layer.height + 48};
+        const double cx = horizontal ? layer.x + layer.width / 2 : layer.x + (edge == Direction::Left ? 29 : layer.width - 29);
+        const double cy = !horizontal ? layer.y + layer.height / 2 : layer.y + (edge == Direction::Up ? 29 : layer.height - 29);
+        for (const double progress : {0.0, 0.25, 0.5, 1.0}) {
+            const double scale = 1.0 - (1.0 - 1.0 / 1.1) * progress;
+            const auto result = scaleBarProxyRect(proxy, layer, edge, 58, scale);
+            if (!expect(closeEnough(result.x + (cx - proxy.x) * scale, cx) &&
+                        closeEnough(result.y + (cy - proxy.y) * scale, cy),
+                        "bar center must not drift toward transparent popup area or strip edge"))
+                return EXIT_FAILURE;
+            if (!expect(closeEnough(result.width, proxy.width * scale) && closeEnough(result.height, proxy.height * scale),
+                        "bar proxy must retain scaled blur padding"))
+                return EXIT_FAILURE;
+        }
+    }
+    if (!expectRect(scaleBarProxyRect({0, 0, 100, 40}, {0, 0, 100, 40}, Direction::Up, 58, 0.5),
+                    {25, 10, 50, 20}, "reservation larger than surface must clamp to the surface") ||
+        !expectRect(scaleBarProxyRect({0, 0, 100, 40}, {0, 0, 100, 40}, std::nullopt, 0, 0.5),
+                    {25, 10, 50, 20}, "unknown bar edge must fall back to centered scaling"))
+        return EXIT_FAILURE;
+
+    // Issue #47: a completed swipe must not turn each remaining input sample
+    // into another workspace commit. Limit creation even on a very long swipe.
+    {
+        WorkspaceSwipeProgress swipe;
+        bool swipeOk = true;
+        swipe.delta = 300.0;
+        swipe.committed(false);
+        swipeOk &= expect(closeEnough(swipe.nextDelta(1.0, false), 1.0),
+                          "committing an existing workspace consumes the gesture distance");
+        swipeOk &= expect(swipe.allowsTarget(true), "existing transitions must not consume the creation allowance");
+        int created = 0;
+        for (int sample = 0; sample < 10000; ++sample) {
+            if (!swipe.allowsTarget(true))
+                continue;
+            swipe.delta = std::min(300.0, swipe.nextDelta(10.0, false));
+            if (swipe.delta >= 299.5) {
+                ++created;
+                swipe.committed(true);
+            }
+        }
+        swipeOk &= expect(created == 1, "one gesture may create at most one empty workspace");
+        swipeOk &= expect(swipe.allowsTarget(false), "creation limit must still allow returning to existing workspaces");
+        swipe.delta = -300.0;
+        swipe.committed(false);
+        swipeOk &= expect(closeEnough(swipe.nextDelta(-1.0, false), -1.0) && !swipe.allowsTarget(true),
+                          "reverse commits consume distance without restoring the creation allowance");
+        swipe = {};
+        swipeOk &= expect(swipe.allowsTarget(true) && closeEnough(swipe.delta, 0.0),
+                          "a fresh gesture resets the creation allowance and distance");
+        swipe.delta = 299.5;
+        swipe.committed(false);
+        swipeOk &= expect(closeEnough(swipe.nextDelta(300.0, true), 0.5),
+                          "absolute unified/touch input must subtract the committed distance too");
+        swipe.delta = -299.5;
+        swipe.committed(false);
+        swipeOk &= expect(closeEnough(swipe.nextDelta(-1.0, true), -1.0),
+                          "absolute unified/touch offsets must support direction reversal");
+        if (!swipeOk)
+            return EXIT_FAILURE;
+    }
 
     // Repro #44: an inactive workspace preview must not be admitted by native
     // animation visibility after the preview transform has been removed.
@@ -146,8 +269,31 @@ int main() {
                      "independent hover should expand selected and hovered windows separately");
 
         const auto sameWindow = resolveWindowExpansionTargets(1, 1, false, 1.25, 1.5);
-        ok &= expect(sameWindow.size() == 1 && sameWindow[0].index == 1 && closeEnough(sameWindow[0].scale, 1.25),
-                     "the same selected and hovered window should use selected expansion without stacking scales");
+        ok &= expect(sameWindow.size() == 1 && sameWindow[0].index == 1 && closeEnough(sameWindow[0].scale, 1.5),
+                     "the same selected and hovered window should use the larger expansion without stacking scales");
+
+        // Issue #29: selection must not suppress hover-only expansion. Check
+        // both modes, disabled expansion, and the reporter's requested scales.
+        for (const bool follows : {false, true}) {
+            for (const double selectedScale : {1.0, 1.25}) {
+                for (const double hoverScale : {1.0, 1.1, 1.25, 2.0}) {
+                    const auto opened = resolveWindowExpansionTargets(1, std::nullopt, follows, selectedScale, hoverScale);
+                    ok &= expect(opened.size() == 1 && opened[0].index == 1 && closeEnough(opened[0].scale, selectedScale),
+                                 "opening without hover should only apply the selected scale");
+                    const auto hoveredSelection = resolveWindowExpansionTargets(1, 1, follows, selectedScale, hoverScale);
+                    ok &= expect(hoveredSelection.size() == 1 && hoveredSelection[0].index == 1 &&
+                                     closeEnough(hoveredSelection[0].scale, follows ? selectedScale : std::max(selectedScale, hoverScale)),
+                                 "hovering the selected window should honor independent hover without multiplying scales");
+                    const auto hoveredOther = resolveWindowExpansionTargets(1, 2, follows, selectedScale, hoverScale);
+                    ok &= expect(hoveredOther.size() == (follows ? 1U : 2U) && hoveredOther[0].index == 1 &&
+                                     closeEnough(hoveredOther[0].scale, selectedScale) &&
+                                     (follows || (hoveredOther[1].index == 2 && closeEnough(hoveredOther[1].scale, hoverScale))),
+                                 "moving hover to another window should restore the selected scale and apply the hover scale");
+                }
+            }
+        }
+        ok &= expect(resolveWindowExpansionTargets(std::nullopt, std::nullopt, false, 1.0, 1.25).empty(),
+                     "no selection or hover should produce no expansion targets");
 
         const auto hoverOnly = resolveWindowExpansionTargets(std::nullopt, 2, false, 1.25, 1.5);
         ok &= expect(hoverOnly.size() == 1 && hoverOnly[0].index == 2 && closeEnough(hoverOnly[0].scale, 1.5),
@@ -289,6 +435,34 @@ int main() {
     ok &= expect(spatialPickDirectionForKeys(*spatialF, *spatialD) == SpatialPickDirection::Left, "FD should be a left route");
     ok &= expect(spatialPickDirectionForKeys(*spatialF, *spatialG) == SpatialPickDirection::Right, "FG should be a right route");
     ok &= expect(!spatialPickDirectionForKeys(*spatialF, *spatialPickKeyIndex('1')), "non-adjacent second keys should not resolve a direction");
+
+    const double nan = std::numeric_limits<double>::quiet_NaN();
+    const double inf = std::numeric_limits<double>::infinity();
+    for (double invalid : {nan, inf, -inf}) {
+        ok &= expect(finiteConfig(invalid, 140, 0, 2000) == 140, "invalid animation duration must use its finite default");
+        ok &= expect(!gestureScale(std::to_string(invalid)), "non-finite gesture scales must be rejected");
+        const auto mixed = computeSpatialPickMap({{invalid, 0.5}, {0.5, 0.5}, {0.5, invalid}});
+        ok &= expect(mixed.routes.size() == 1 && mixed.routes[0].windowIndex == 1,
+                     "invalid spatial centers must be skipped without renumbering valid windows");
+        for (const auto nearest : mixed.nearestWindowByKey)
+            ok &= expect(nearest == 1, "nearest spatial windows must retain their original index");
+        const auto empty = computeSpatialPickMap({{invalid, invalid}});
+        ok &= expect(empty.routes.empty(), "all-invalid spatial input must have no routes");
+        for (const auto nearest : empty.nearestWindowByKey)
+            ok &= expect(!nearest, "all-invalid spatial input must have no nearest window");
+        const auto rect = lerpRect({0, 0, 100, 100}, {100, 80, 50, 60}, invalid);
+        ok &= expectRect(rect, {100, 80, 50, 60}, "invalid animation progress must complete with finite geometry");
+    }
+    ok &= expect(computeSpatialPickMap({{1e308, 1e308}}).routes.empty(), "overflowed costs must fail safely instead of looping");
+    ok &= expect(finiteConfig(1e308, 140, 0, 2000) == 2000, "large finite configuration must be bounded");
+    ok &= expect(animationMovePercent("slide nan%") == 100 && animationMovePercent("slide inf%") == 100 &&
+                 animationMovePercent("slide 50%") == 50 && animationMovePercent("slide -20%") == 0 &&
+                 animationMovePercent("slide 1e9%") == 1000, "workspace animation percentages must be finite and bounded");
+    ok &= expect(gestureScale("0.01") == 0.1F && gestureScale("100") == 10.F && !gestureScale("1abc"),
+                 "gesture scales must use the host range and consume the entire token");
+    ok &= expect(gestureFingerCount("2") == 2 && gestureFingerCount("9") == 9 && !gestureFingerCount("-1") &&
+                 !gestureFingerCount("1") && !gestureFingerCount("10") && !gestureFingerCount("3abc") &&
+                 !gestureFingerCount("9999999999999999999999999999"), "gesture finger counts must be decimal and in 2-9");
 
     const auto twoWindowSpatial = computeSpatialPickMap({{0.25, 0.5}, {0.75, 0.5}});
     std::string leftSpatialKeys;
@@ -562,6 +736,34 @@ int main() {
 
     ok &= expect(hitTestWorkspaceStrip(topSlots, 120, 10) == std::optional<std::size_t>{1}, "strip hit-test should find the matching slot");
     ok &= expect(!hitTestWorkspaceStrip(topSlots, 100, 10).has_value(), "strip hit-test should miss strip gaps");
+
+    // Compose layer reservations, strip bands and the always-reserved search
+    // header. The search visibility is deliberately not an input to geometry.
+    for (const auto anchor : {WorkspaceStripAnchor::Top, WorkspaceStripAnchor::Left, WorkspaceStripAnchor::Right}) {
+        const Rect reservedSafe{20, 48, 1240, 672};
+        const auto strip = reserveWorkspaceStripBand(reservedSafe, anchor, 160, 24);
+        const auto search = reserveSearchHeader(strip.content);
+        ok &= expect(closeEnough(search.header.y, strip.content.y), "search starts below reserved area and top strip");
+        ok &= expect(closeEnough(search.content.y, search.header.y + 64), "content always reserves a search header");
+        ok &= expect(closeEnough(search.content.width, strip.content.width), "search follows side-strip horizontal space");
+    }
+    const auto topStripHeader = reserveSearchHeader(reserveWorkspaceStripBand({20, 48, 1240, 672}, WorkspaceStripAnchor::Top, 160, 24).content);
+    ok &= expectRect(topStripHeader.header, {20, 232, 1240, 64}, "top strip and exclusive zone are subtracted exactly once");
+    // Global strip columns on an output away from (0,0) must not shift each
+    // local tile by the output origin, or consume space from a later tile.
+    const Rect globalColumns{1940, 348, 150, 672};
+    const auto firstTile = contentAfterGlobalStripColumns({20, 48, 620, 672}, globalColumns, 1920, 24);
+    const auto secondTile = contentAfterGlobalStripColumns({640, 48, 620, 672}, globalColumns, 1920, 24);
+    ok &= expectRect(firstTile, {194, 48, 446, 672}, "first tile clears all global strip columns exactly once");
+    ok &= expectRect(secondTile, {640, 48, 620, 672}, "later tile retains its own column allocation");
+    ok &= expectRect(reserveSearchHeader(firstTile).content, {194, 112, 446, 608}, "each workspace tile reserves search space");
+    ok &= expectRect(reserveSearchHeader(secondTile).content, {640, 112, 620, 608}, "later tile aligns its search header");
+    ok &= expectRect(contentAfterGlobalStripColumns({20, 48, 30, 672}, globalColumns, 1920, 24),
+                     {49, 48, 1, 672}, "narrow tile remains positive after strip clipping");
+    const auto plainHeader = reserveSearchHeader({0, 0, 1280, 720});
+    ok &= expectRect(plainHeader.content, {0, 64, 1280, 656}, "unreserved monitor still avoids search");
+    const auto tinyHeader = reserveSearchHeader({0, 0, 120, 30});
+    ok &= expectRect(tinyHeader.content, {0, 29, 120, 1}, "search reservation preserves a positive tiny viewport");
 
     return ok ? EXIT_SUCCESS : EXIT_FAILURE;
 }
